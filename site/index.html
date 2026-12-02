@@ -87,6 +87,28 @@
             Click a pinned card to switch the copilot to that asset.
           </p>
         </div>
+
+        <!-- Side-by-side comparison of the pinned assets: rendered by app.js, shown from 2 pins on. -->
+        <div class="compare-table-wrap hidden" id="compare-table-wrap">
+          <div class="table-scroll">
+            <table class="data-table compare-table" id="compare-table">
+              <thead>
+                <tr>
+                  <th scope="col">Asset</th>
+                  <th scope="col">Venue / Issuer</th>
+                  <th scope="col" class="num">Onchain Price</th>
+                  <th scope="col" class="num">Net Spread</th>
+                  <th scope="col" class="num">Price Impact</th>
+                  <th scope="col" class="num">TVL</th>
+                  <th scope="col" class="num">Top-10 Holders %</th>
+                  <th scope="col" class="num">Risk Score</th>
+                  <th scope="col" class="compare-cell" aria-label="Remove from comparison"></th>
+                </tr>
+              </thead>
+              <tbody id="compare-body"></tbody>
+            </table>
+          </div>
+        </div>
       </div>
 
       <div class="table-scroll">
@@ -130,6 +152,16 @@
             <p class="empty-title">No asset selected</p>
             <p>Click any row in the table. The copilot will pull pool metrics, 24h OHLCV candles and top token
                holders, then score the trade for your order size.</p>
+          </div>
+
+          <!-- LLM inference progress: animated bar + big percent counter + current stage, driven by app.js. -->
+          <div class="llm-progress hidden" id="llm-progress" role="status" aria-live="polite">
+            <div class="llm-progress-head">
+              <span class="llm-progress-label">LLM analysis · Qwen3.8-Flash-Next</span>
+              <span class="llm-progress-pct" id="llm-progress-pct">0%</span>
+            </div>
+            <div class="llm-progress-bar"><i id="llm-progress-fill"></i></div>
+            <p class="llm-progress-stage" id="llm-progress-stage">Queued — waiting for the first tool call…</p>
           </div>
 
           <div class="risk-block" id="risk-block" hidden>
