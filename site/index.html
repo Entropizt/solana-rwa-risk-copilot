@@ -74,6 +74,21 @@
         <span class="tag" id="table-subtitle">sorted by 24h volume &middot; click a row to run the agent</span>
       </div>
 
+      <!-- Pinned & Compare tray: click-only workflow, up to 4 assets, survives tab switches. -->
+      <div class="compare-tray" id="compare-tray">
+        <div class="compare-tray-head">
+          <span class="compare-tray-title">Pinned &amp; Compare</span>
+          <span class="compare-tray-count" id="compare-count">0/4</span>
+          <button type="button" class="mini-btn" id="compare-clear">Clear</button>
+        </div>
+        <div class="compare-chips" id="compare-chips">
+          <p class="compare-empty" id="compare-empty">
+            Nothing pinned yet — click <b>+ Compare</b> in a table row or in the copilot panel (max 4 assets).
+            Click a pinned card to switch the copilot to that asset.
+          </p>
+        </div>
+      </div>
+
       <div class="table-scroll">
         <table class="data-table" id="assets-table">
           <thead>
@@ -104,6 +119,10 @@
         <div class="copilot-head">
           <h2>AI Risk &amp; RWA Copilot</h2>
           <span class="tag" id="copilot-target">select an asset</span>
+          <div class="copilot-head-actions">
+            <button type="button" class="mini-btn primary" id="copilot-pin" disabled title="Pin the selected asset to the compare tray">+ Pin to Compare</button>
+            <button type="button" class="mini-btn icon" id="copilot-close" disabled aria-label="Close selected asset" title="Close / reset the selected asset">&times;</button>
+          </div>
         </div>
 
         <div class="copilot-body" id="copilot-body">

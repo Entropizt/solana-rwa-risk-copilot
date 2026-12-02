@@ -44,11 +44,29 @@ const els = {
   mSpread: document.getElementById('m-spread'),
   mImpact: document.getElementById('m-impact'),
   mOrder: document.getElementById('m-order'),
+  compareTray: document.getElementById('compare-tray'),
+  compareChips: document.getElementById('compare-chips'),
+  compareCount: document.getElementById('compare-count'),
+  compareEmpty: document.getElementById('compare-empty'),
+  compareClear: document.getElementById('compare-clear'),
+  copilotPin: document.getElementById('copilot-pin'),
+  copilotClose: document.getElementById('copilot-close'),
 };
 
 // ---------- state ----------
-const state = { tab: 'pools', pools: [], rwa: [], loading: false, selectedKey: null, runToken: 0 };
+// pinned[] survives tab switches (Pools <-> RWA); every row keeps its own audit cache.
+const state = {
+  tab: 'pools',
+  pools: [],
+  rwa: [],
+  loading: false,
+  selectedKey: null,
+  runToken: 0,
+  pinned: [],
+  audits: new Map(), // row.key -> agent verdict payload
+};
 const pythCache = new Map(); // SYMBOL -> { ref, feedId, ticker, status }
+const MAX_PINNED = 4; // "Pinned & Compare" tray capacity
 
 // ---------- small utils ----------
 function orderSize() {
@@ -196,11 +214,12 @@ async function pythFeedId(ticker) {
 async function pythLatestPrice(feedId) {
   const payload = await pythJson(`/updates/price/latest?ids[]=${encodeURIComponent(feedId)}`);
   const item = asList(payload, ['parsed', 'data'])[0];
-  const price = pick(item, ['price.price']);
-  const expo = pick(item, ['price.expo'], 0);
+  // Hermes nests the quote under price.price / price.expo, flat payloads use price / expo.
+  const price = toNum(pick(item, ['price.price', 'price']));
+  const expo = toNum(pick(item, ['price.expo', 'expo'])) ?? 0;
   if (price === null) throw new Error('no price');
   // Strict Hermes formula: price * 10^expo
-  return Number(price) * Math.pow(10, Number(expo));
+  return Number(price) * Math.pow(10, expo);
 }
 
 // xStocks carry a trailing X, bStocks a leading B — try text candidates instead of hex ids.
@@ -216,11 +235,14 @@ function tickerCandidates(symbol) {
 }
 
 async function referencePrice(symbol) {
-  const key = String(symbol || '').toUpperCase();
+  // Pyth lookup must use the CLEAN ticker (TSLAx -> TSLA), raw symbol only as fallback.
+  const clean = cleanTicker(symbol);
+  const key = (clean || String(symbol || '')).toUpperCase();
   if (!key) return { ref: null, feedId: null, ticker: '', status: 'N/A' };
   if (pythCache.has(key)) return pythCache.get(key);
+  const candidates = [...new Set([clean, ...tickerCandidates(clean), ...tickerCandidates(symbol)])].filter(Boolean).slice(0, 4);
   let record = null;
-  for (const ticker of tickerCandidates(key)) {
+  for (const ticker of candidates) {
     try {
       const feedId = await pythFeedId(ticker);
       const ref = await pythLatestPrice(feedId);
@@ -288,16 +310,83 @@ function normalizePool(item, index) {
     netSpread: null,
   };
 }
+// Popular TradFi tickers used to rank the RWA tab (xStocks/bStocks wrappers are stripped first).
+const POPULAR_RWA = ['TSLA', 'NVDA', 'AAPL', 'MSTR', 'COIN', 'AMZN', 'GOOGL', 'META', 'SPY', 'GOLD', 'SLV'];
+
+// Solana mint lives in platforms.solana / detail_platforms.solana.contract_address / contract_address.
+// Empty strings are common for non-Solana assets, so only non-empty strings count as a mint.
 function solanaAddressOf(item) {
-  const direct = pick(item, ['platforms.solana', 'platforms.SOLANA', 'address', 'contract_address', 'solana_address']);
-  if (direct) return String(direct);
-  const platforms = pick(item, ['platforms']);
-  if (platforms && typeof platforms === 'object') {
-    for (const [network, address] of Object.entries(platforms)) {
-      if (String(network).toLowerCase() === SOLANA_NET && address) return String(address);
+  const candidates = [
+    item?.platforms?.solana?.contract_address,
+    item?.platforms?.solana,
+    item?.platforms?.SOLANA?.contract_address,
+    item?.platforms?.SOLANA,
+    item?.detail_platforms?.solana?.contract_address,
+    item?.detail_platforms?.solana,
+    item?.detail_platforms?.SOLANA?.contract_address,
+    item?.attributes?.platforms?.solana?.contract_address,
+    item?.attributes?.platforms?.solana,
+    item?.contract_address,
+    item?.solana_address,
+    item?.attributes?.contract_address,
+  ];
+  for (const value of candidates) {
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+  // Last resort: scan platform maps for a solana key.
+  for (const key of ['platforms', 'detail_platforms', 'attributes.platforms', 'attributes.detail_platforms']) {
+    const platforms = pick(item, [key]);
+    if (!platforms || typeof platforms !== 'object') continue;
+    for (const [network, value] of Object.entries(platforms)) {
+      if (String(network).toLowerCase() !== SOLANA_NET) continue;
+      const addr = typeof value === 'string' ? value : value?.contract_address;
+      if (addr && String(addr).trim()) return String(addr).trim();
     }
   }
   return '';
+}
+
+// current_price may be a scalar or a { usd: ... } map depending on the Analyst endpoint.
+function extractUsdPrice(item) {
+  const candidates = [
+    item?.current_price?.usd,
+    item?.current_price,
+    item?.price_usd,
+    item?.price?.usd,
+    item?.price,
+    item?.attributes?.current_price?.usd,
+    item?.attributes?.current_price,
+    item?.attributes?.price_usd,
+    item?.data?.attributes?.current_price?.usd,
+    item?.data?.attributes?.price_usd,
+  ];
+  for (const value of candidates) {
+    const n = toNum(value);
+    if (n !== null) return n;
+  }
+  return null;
+}
+
+// TSLAx -> TSLA, bTSLA -> TSLA: Pyth only knows the clean underlying ticker.
+function cleanTicker(symbol) {
+  const raw = String(symbol || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!raw) return '';
+  const noSuffix = raw.replace(/X$/, '');
+  const noPrefix = raw.replace(/^B(?=[A-Z]{3,})/, '');
+  if (POPULAR_RWA.includes(noSuffix)) return noSuffix;
+  if (POPULAR_RWA.includes(noPrefix)) return noPrefix;
+  if (raw.length >= 3 && noSuffix.length >= 2 && noSuffix !== raw) return noSuffix;
+  if (raw.length >= 4 && noPrefix.length >= 3 && noPrefix !== raw) return noPrefix;
+  return raw;
+}
+
+// Mint-bearing + popular ticker assets must float to the top of the RWA table.
+function rwaRank(row) {
+  const ticker = cleanTicker(row.baseSymbol);
+  const popular = POPULAR_RWA.indexOf(ticker);
+  const mintRank = row.tokenAddress ? 0 : POPULAR_RWA.length + 1;
+  const tickerRank = popular === -1 ? POPULAR_RWA.length : popular;
+  return mintRank * 1000 + tickerRank;
 }
 function classifyIssuer(item) {
   const symbol = String(pick(item, ['symbol'], '')).toUpperCase();
@@ -330,7 +419,8 @@ function normalizeRwa(item) {
     baseSymbol: symbol === '—' ? String(name).split(' ')[0] : symbol,
     quoteSymbol: 'USD',
     dex: classifyIssuer(item),
-    price: toNum(pick(item, ['price', 'price_usd', 'attributes.price_usd', 'current_price'])),
+    price: extractUsdPrice(item),
+    ticker: cleanTicker(symbol),
     change: toNum(pick(item, ['price_change_percentage_24h', 'price_change_24h', 'attributes.price_change_percentage_24h'])),
     volume: toNum(pick(item, ['volume_24h', 'total_volume', 'volume_usd', 'volume_24h_usd', 'attributes.volume_usd'])),
     tvl,
@@ -347,9 +437,9 @@ function normalizeRwa(item) {
 function headFor(tab) {
   if (tab === 'rwa') {
     return ['Tokenized equity', 'Issuer / venue', 'Price (onchain)', '24h %', 'TradFi ref (Pyth)',
-      'Gross spread %', '24h volume', 'TVL (liquidity)', 'Price impact %', 'Net executable %'];
+      'Gross spread %', '24h volume', 'TVL (liquidity)', 'Price impact %', 'Net executable %', 'Compare'];
   }
-  return ['Pair', 'DEX', 'Price', '24h %', '24h Volume', 'TVL (liquidity)', 'Price impact %'];
+  return ['Pair', 'DEX', 'Price', '24h %', '24h Volume', 'TVL (liquidity)', 'Price impact %', 'Compare'];
 }
 function renderHead() {
   els.assetsHead.innerHTML = headFor(state.tab)
@@ -358,6 +448,15 @@ function renderHead() {
 }
 function placeholderRow(text) {
   els.assetsBody.innerHTML = `<tr class="row-placeholder"><td colspan="${headFor(state.tab).length}">${esc(text)}</td></tr>`;
+}
+function isPinned(row) {
+  return state.pinned.some((p) => p.key === row.key);
+}
+function compareCell(row) {
+  const pinned = isPinned(row);
+  return `<button type="button" class="mini-btn${pinned ? ' is-pinned' : ''}" data-act="compare" data-key="${esc(row.key)}" `
+    + `aria-pressed="${pinned}" title="${pinned ? 'Remove from the compare tray' : 'Add to the Pinned & Compare tray (max 4)'}">`
+    + `${pinned ? '✓ Pinned' : '+ Compare'}</button>`;
 }
 function rowCells(row) {
   const impact = row.impact;
@@ -377,6 +476,7 @@ function rowCells(row) {
       na(row.tvl, (v) => usd(v, { compact: true })),
       impactCell,
       `<span class="spread ${spreadClass(net)}">${net === null || net === undefined ? 'N/A' : pct(net, 3)}</span>`,
+      compareCell(row),
     ];
   }
   return [
@@ -387,6 +487,7 @@ function rowCells(row) {
     na(row.volume, (v) => usd(v, { compact: true })),
     na(row.tvl, (v) => usd(v, { compact: true })),
     impactCell,
+    compareCell(row),
   ];
 }
 function currentRows() {
@@ -403,11 +504,16 @@ function renderTable() {
   els.assetsBody.innerHTML = rows.map((row) => {
     const cells = rowCells(row);
     const active = row.key === state.selectedKey ? ' class="is-active"' : '';
+    const last = cells.length - 1;
     return `<tr${active} data-key="${esc(row.key)}" tabindex="0" role="button" aria-label="Analyze ${esc(row.pair)}">`
-      + cells.map((cell, i) => `<td${i >= 2 ? ' class="num"' : ''}>${cell}</td>`).join('')
+      + cells.map((cell, i) => {
+        const cls = i === last ? ' class="compare-cell"' : i >= 2 ? ' class="num"' : '';
+        return `<td${cls}>${cell}</td>`;
+      }).join('')
       + '</tr>';
   }).join('');
   paintHero();
+  renderCompareTray();
 }
 function paintHero() {
   const rows = currentRows();
@@ -492,8 +598,20 @@ async function loadRwa() {
 
   const raw = settled?.raw || [];
   let rows = raw.map(normalizeRwa).filter((r) => r.tokenAddress || r.id);
+  // Three Analyst endpoints overlap — keep the first occurrence of every asset.
+  const seen = new Set();
+  rows = rows.filter((row) => {
+    if (seen.has(row.key)) return false;
+    seen.add(row.key);
+    return true;
+  });
+  // Solana-mint assets with popular tickers (TSLA, NVDA, AAPL, MSTR, COIN, ...) come first.
+  rows.sort((a, b) => rwaRank(a) - rwaRank(b) || (b.tvl ?? -1) - (a.tvl ?? -1));
   const tagged = rows.filter((r) => r.dex !== 'Solana RWA');
-  rows = (tagged.length ? tagged : rows).slice(0, 14);
+  const preferred = tagged.length ? tagged : rows;
+  const withMint = preferred.filter((r) => r.tokenAddress);
+  const withoutMint = preferred.filter((r) => !r.tokenAddress);
+  rows = [...withMint, ...withoutMint].slice(0, 14);
 
   const addrs = [...new Set(rows.map((r) => r.tokenAddress).filter(Boolean))].slice(0, 20);
   if (addrs.length) {
@@ -515,7 +633,7 @@ async function loadRwa() {
       for (const row of rows) {
         const entry = priced.get(String(row.tokenAddress).toLowerCase());
         if (!entry) continue;
-        const live = toNum(pick(entry, ['price', 'price_usd', 'last_trade_value', 'market_cap_fdv.price']));
+        const live = toNum(pick(entry, ['price', 'price_usd', 'current_price.usd', 'current_price', 'last_trade_value', 'market_cap_fdv.price']));
         if (live !== null) row.price = live;
         const liq = toNum(pick(entry, ['liquidity_usd', 'reserve_in_usd', 'total_reserve_in_usd', 'volume_24h', 'market_cap_fdv.fdv']));
         if (liq !== null && (row.tvl === null || liq > row.tvl)) row.tvl = liq;
@@ -548,7 +666,7 @@ async function enrichRwaRefs(rows) {
   const started = performance.now();
   let live = 0;
   for (const row of targets) {
-    const rec = await referencePrice(row.baseSymbol);
+    const rec = await referencePrice(row.ticker || row.baseSymbol);
     row.refPrice = rec.ref;
     row.refTicker = rec.ticker;
     row.refFeed = rec.feedId;
@@ -581,6 +699,103 @@ function tabMeta(tab) {
     endpoint: 'GET ' + POOLS_ENDPOINT,
   };
 }
+// ---------- pinned & compare tray (click-only, survives tab switches) ----------
+function findRowByKey(key) {
+  return [...state.pools, ...state.rwa].find((r) => r.key === key) || null;
+}
+
+function chipMarkup(row) {
+  const price = row.price === null || row.price === undefined ? '' : ' · ' + usd(row.price);
+  const meta = `${row.kind === 'rwa' ? 'RWA' : row.dex}${price}`;
+  return `<button type="button" class="compare-chip${row.key === state.selectedKey ? ' is-current' : ''}"`
+    + ` data-chip="${esc(row.key)}" title="Switch the copilot to ${esc(row.pair)}">`
+    + `<span class="chip-label">${esc(row.pair)}</span>`
+    + `<span class="chip-meta">${esc(meta)}</span>`
+    + `<span class="chip-x" role="button" tabindex="-1" data-unpin="${esc(row.key)}"`
+    + ` aria-label="Remove ${esc(row.pair)} from the compare tray">&times;</span></button>`;
+}
+
+function renderCompareTray() {
+  if (!els.compareChips) return;
+  els.compareCount.textContent = `${state.pinned.length}/${MAX_PINNED}`;
+  if (els.compareClear) els.compareClear.disabled = state.pinned.length === 0;
+  els.compareChips.querySelectorAll('.compare-chip').forEach((node) => node.remove());
+  if (state.pinned.length && els.compareEmpty) {
+    els.compareEmpty.insertAdjacentHTML('beforebegin', state.pinned.map(chipMarkup).join(''));
+  }
+  if (els.compareEmpty) els.compareEmpty.classList.toggle('hidden', state.pinned.length > 0);
+}
+
+function togglePin(row) {
+  const idx = state.pinned.findIndex((p) => p.key === row.key);
+  if (idx >= 0) {
+    state.pinned.splice(idx, 1);
+    traceStep(`<b>Compare tray</b> ${esc(row.pair)} removed — ${state.pinned.length}/${MAX_PINNED} pinned`, 'done');
+  } else if (state.pinned.length >= MAX_PINNED) {
+    traceStep(`<b>Compare tray</b> limit ${MAX_PINNED} reached — unpin an asset first`, 'error');
+  } else {
+    state.pinned.push(row);
+    traceStep(`<b>Compare tray</b> ${esc(row.pair)} pinned — ${state.pinned.length}/${MAX_PINNED}`, 'done');
+  }
+  renderCompareTray();
+  renderTable();
+  syncCopilotActions();
+}
+
+function unpinKey(key) {
+  const idx = state.pinned.findIndex((p) => p.key === key);
+  if (idx === -1) return;
+  const [row] = state.pinned.splice(idx, 1);
+  traceStep(`<b>Compare tray</b> ${esc(row?.pair ?? key)} removed — ${state.pinned.length}/${MAX_PINNED} pinned`, 'done');
+  renderCompareTray();
+  renderTable();
+  syncCopilotActions();
+}
+
+function clearPins() {
+  if (!state.pinned.length) return;
+  state.pinned = [];
+  traceStep('<b>Compare tray</b> cleared — 0/4 pinned', 'done');
+  renderCompareTray();
+  renderTable();
+  syncCopilotActions();
+}
+
+// Pin / close buttons mirror the current selection state.
+function syncCopilotActions() {
+  const row = state.selectedKey ? findRowByKey(state.selectedKey) : null;
+  const pinned = row ? isPinned(row) : false;
+  if (els.copilotPin) {
+    els.copilotPin.disabled = !row || (!pinned && state.pinned.length >= MAX_PINNED);
+    els.copilotPin.classList.toggle('is-pinned', pinned);
+    els.copilotPin.textContent = pinned ? '✓ Pinned' : '+ Pin to Compare';
+    els.copilotPin.title = pinned
+      ? 'Remove the selected asset from the compare tray'
+      : 'Pin the selected asset to the compare tray';
+  }
+  if (els.copilotClose) els.copilotClose.disabled = !row;
+}
+
+function closeSelection() {
+  state.runToken += 1; // drop any in-flight verdict for the closed asset
+  state.selectedKey = null;
+  els.riskBlock.hidden = true;
+  els.copilotEmpty.classList.remove('hidden');
+  els.copilotActions.innerHTML = '';
+  els.copilotTarget.textContent = 'select an asset';
+  traceReset('Copilot idle');
+  traceStep('<b>Selection</b> closed — click a row to run the audit again', 'done');
+  renderTable();
+  syncCopilotActions();
+}
+
+// Tray card click: jump the copilot to that asset even across Pools / RWA tabs.
+async function selectRow(row) {
+  const targetTab = row.kind === 'rwa' ? 'rwa' : 'pools';
+  if (state.tab !== targetTab) await switchTab(targetTab);
+  runAgent(row);
+}
+
 async function switchTab(tab) {
   if (state.tab === tab && currentRows().length) return;
   state.tab = tab;
@@ -624,9 +839,13 @@ function breakdownItems(data, ctx) {
   push('24h change', ctx.change === null ? 'N/A' : pct(ctx.change), 'trending pool / RWA feed');
   push('24h volume', ctx.volume === null ? 'N/A' : usd(ctx.volume, { compact: true }), 'turnover in the last 24h');
   push('TVL / liquidity', ctx.tvl === null ? 'N/A' : usd(ctx.tvl, { compact: true }), 'depth backing the quote');
-  push('24h OHLCV', ohlcv.candles ? `${ohlcv.candles} candles · high ${usd(ohlcv.high)} / low ${usd(ohlcv.low)}` : 'N/A', 'hourly candles, N/A for micro-caps');
-  push('24h candle volume', ohlcv.supply ? num(ohlcv.supply) : 'N/A', 'largest hourly token volume');
-  push('Top holders', holders.count ? `${holders.count} accounts · top share ${holders.topPct === null ? 'N/A' : holders.topPct.toFixed(2) + '%'}` : 'N/A', 'holder concentration');
+  push('24h OHLCV', ohlcv.candles
+    ? `${ohlcv.candles} candles · Δ24h ${ohlcv.change24hPct === null || ohlcv.change24hPct === undefined ? 'N/A' : pct(ohlcv.change24hPct)} · high ${ohlcv.high === null || ohlcv.high === undefined ? 'N/A' : usd(ohlcv.high)} / low ${ohlcv.low === null || ohlcv.low === undefined ? 'N/A' : usd(ohlcv.low)}`
+    : 'N/A', 'data.attributes.ohlcv_list hourly candles, N/A for micro-caps');
+  push('Max hourly volume', ohlcv.maxHourVolume === null || ohlcv.maxHourVolume === undefined ? 'N/A' : usd(ohlcv.maxHourVolume, { compact: true }), 'largest single-hour turnover in the 24h window');
+  push('TOP HOLDERS', holders.count
+    ? `${holders.topPct === null || holders.topPct === undefined ? 'N/A' : holders.topPct.toFixed(1) + '%'} (top ${holders.count})`
+    : 'N/A', 'sum of the largest wallet shares, data.attributes.holders');
   return items;
 }
 
@@ -638,7 +857,10 @@ function renderAgentResult(data, ctx) {
   els.riskBarFill.style.width = score + '%';
   els.riskBlock.dataset.level = level;
   els.verdictBadge.textContent = level.replace(/_/g, ' ');
-  els.riskSource.textContent = `source: ${source} · model: ${data.model || 'local heuristic'}`;
+  // Local Qwen runner reports source 'qwen3.8-flash-next' — label it as a model, not a generic source.
+  els.riskSource.textContent = source === 'qwen3.8-flash-next'
+    ? 'model: Qwen3.8-Flash-Next (local)'
+    : `source: ${source} · model: ${data.model || 'local heuristic'}`;
   els.riskSummary.textContent = String(data.summary || 'No summary returned.');
   const items = Array.isArray(data.breakdown) && data.breakdown.length
     ? data.breakdown.map((b) => ({
@@ -664,6 +886,9 @@ function renderAgentResult(data, ctx) {
     .map((l) => `<a class="btn ${l.kind}" href="${esc(l.href)}" target="_blank" rel="noopener noreferrer">${esc(l.label)}</a>`)
     .join('') || '<span class="break-note">No Solana address returned by the feed — explorer links are N/A.</span>';
   els.riskBlock.hidden = false;
+  // Keep the tray highlight and the pin / close buttons in sync with the audited asset.
+  renderCompareTray();
+  syncCopilotActions();
 }
 
 async function runAgent(row) {
@@ -674,6 +899,17 @@ async function runAgent(row) {
   els.riskBlock.hidden = true;
   els.copilotActions.innerHTML = '';
   els.copilotTarget.textContent = `${row.pair} · ${row.dex} · order ${usd(orderSize())}`;
+  syncCopilotActions();
+
+  // Clicking a tray card must switch the copilot instantly — reuse the cached verdict.
+  const cached = state.audits.get(row.key);
+  if (cached) {
+    traceReset(`Copilot run · ${row.pair}`);
+    traceStep('<b>Cache hit</b> verdict reused from the Pinned &amp; Compare tray — no refetch', 'done');
+    renderAgentResult(cached.data, cached.ctx);
+    return;
+  }
+
   traceReset(`Copilot run · ${row.pair}`);
 
   const size = orderSize();
@@ -701,30 +937,58 @@ async function runAgent(row) {
       token ? cgGet(`/onchain/networks/${SOLANA_NET}/tokens/${token}/top_holders`, { limit: 10 }) : Promise.reject(new Error('no token address')),
     ]);
     const [ohlcvRes, holdersRes] = results;
-    const candles = ohlcvRes.status === 'fulfilled' ? asList(ohlcvRes.value, ['candles', 'data', 'ohlcv']) : [];
-    const holders = holdersRes.status === 'fulfilled' ? asList(holdersRes.value, ['holders', 'data']) : [];
-    const highs = candles.map((c) => toNum(pick(c, ['high', '2', '3']))).filter((v) => v !== null);
-    const lows = candles.map((c) => toNum(pick(c, ['low', '3', '4']))).filter((v) => v !== null);
-    const supply = candles.map((c) => toNum(pick(c, ['token_volume', 'base_token_volume', 'quote_token_volume']))).filter((v) => v !== null);
-    const shares = holders.map((h) => toNum(pick(h, ['percentage', 'hold_percentage', 'percent', 'pct']))).filter((v) => v !== null);
-    const topPct = shares.length ? shares.reduce((a, b) => a + b, 0) : null;
+    const ohlcvPayload = ohlcvRes.status === 'fulfilled' ? ohlcvRes.value : null;
+    const holdersPayload = holdersRes.status === 'fulfilled' ? holdersRes.value : null;
+    // Analyst wraps candles in data.attributes.ohlcv_list: [ts, open, high, low, close, volume].
+    const ohlcvAttrs = ohlcvPayload?.data?.attributes ?? ohlcvPayload?.attributes ?? {};
+    const candles = Array.isArray(ohlcvAttrs.ohlcv_list)
+      ? ohlcvAttrs.ohlcv_list
+      : asList(ohlcvPayload, ['ohlcv_list', 'candles', 'data', 'ohlcv']);
+    const candleField = (candle, index, keys) => (Array.isArray(candle)
+      ? toNum(candle[index])
+      : toNum(pick(candle ?? {}, keys)));
+    const closes = candles.map((c) => candleField(c, 4, ['close', 'close_price', '4'])).filter((v) => v !== null);
+    const highs = candles.map((c) => candleField(c, 2, ['high', '2'])).filter((v) => v !== null);
+    const lows = candles.map((c) => candleField(c, 3, ['low', '3'])).filter((v) => v !== null);
+    const volumes = candles.map((c) => candleField(c, 5, ['volume', 'volume_usd', '5'])).filter((v) => v !== null);
+    // 24h move = first hourly close -> last hourly close.
+    const change24hPct = closes.length >= 2 && closes[0] > 0
+      ? ((closes[closes.length - 1] - closes[0]) / closes[0]) * 100
+      : null;
+    const maxHourVolume = volumes.length ? Math.max(...volumes) : null;
+    // Wallets live in data.attributes.holders; concentration = sum of the first 10 percentages.
+    const holdersAttrs = holdersPayload?.data?.attributes ?? holdersPayload?.attributes ?? {};
+    const holderSource = Array.isArray(holdersAttrs.holders)
+      ? holdersAttrs.holders
+      : asList(holdersPayload, ['holders', 'data']);
+    const holderList = holderSource.slice(0, 10);
+    const top10HoldersPct = holderList.length
+      ? holderList.reduce((sum, holder) => sum + (Number(holder?.percentage) || 0), 0)
+      : null;
     return {
       value: {
         ohlcv: {
           candles: candles.length,
           high: highs.length ? Math.max(...highs) : null,
           low: lows.length ? Math.min(...lows) : null,
-          supply: supply.length ? Math.max(...supply) : null,
+          supply: maxHourVolume,
+          change24hPct,
+          maxHourVolume,
         },
-        holders: { count: holders.length, topPct },
+        holders: {
+          count: holderList.length,
+          topPct: top10HoldersPct === null ? null : Number(top10HoldersPct.toFixed(4)),
+        },
       },
-      note: `${candles.length} candles · ${holders.length} holders · ${results.filter((r) => r.status === 'rejected').length} fallback N/A`,
+      note: `${candles.length} candles · ${holderList.length} holders · Δ24h ${change24hPct === null ? 'N/A' : change24hPct.toFixed(2) + '%'} · top10 ${top10HoldersPct === null ? 'N/A' : top10HoldersPct.toFixed(1) + '%'} · ${results.filter((r) => r.status === 'rejected').length} fallback N/A`,
     };
   });
+  row.ohlcv24 = extra?.ohlcv ?? null;
+  row.holdersInfo = extra?.holders ?? null;
 
   if (row.kind === 'rwa') {
     const rec = await toolCall('Pyth reference', '/api/pyth/price_feeds + /api/pyth/updates/price/latest', async () => {
-      const rec2 = await referencePrice(row.baseSymbol);
+      const rec2 = await referencePrice(row.ticker || row.baseSymbol);
       row.refPrice = rec2.ref;
       row.refTicker = rec2.ticker;
       ctx.ref = rec2.ref;
@@ -755,8 +1019,9 @@ async function runAgent(row) {
     reference_price_pyth: ctx.ref ?? null,
     gross_spread_pct: ctx.gross === null || ctx.gross === undefined ? null : Number(ctx.gross.toFixed(4)),
     net_executable_spread_pct: ctx.net === null || ctx.net === undefined ? null : Number(ctx.net.toFixed(4)),
-    ohlcv_24h: extra?.ohlcv ?? { candles: 0, high: null, low: null, supply: null },
+    ohlcv_24h: extra?.ohlcv ?? { candles: 0, high: null, low: null, supply: null, change24hPct: null, maxHourVolume: null },
     top_holders: extra?.holders ?? { count: 0, topPct: null },
+    top10HoldersPct: extra?.holders?.topPct ?? null,
   };
 
   const data = await toolCall('Agent verdict', 'POST /api/agent/analyze', async () => {
@@ -773,8 +1038,10 @@ async function runAgent(row) {
   if (!data) {
     traceStep('<b>Verdict</b> analyze route failed — N/A fallback', 'error');
     els.copilotActions.innerHTML = '<span class="break-note">Agent route unavailable — no verdict.</span>';
+    syncCopilotActions();
     return;
   }
+  state.audits.set(row.key, { data, ctx });
   renderAgentResult(data, ctx);
   if (state.tab === 'rwa') renderTable();
 }
@@ -783,7 +1050,16 @@ async function runAgent(row) {
 function bindEvents() {
   els.tabPools.addEventListener('click', () => switchTab('pools'));
   els.tabRwa.addEventListener('click', () => switchTab('rwa'));
+
+  // Rows preview / audit strictly on click (never on hover).
   els.assetsBody.addEventListener('click', (event) => {
+    const compareBtn = event.target.closest('[data-act="compare"]');
+    if (compareBtn) {
+      event.stopPropagation();
+      const pinnedRow = findRowByKey(compareBtn.dataset.key);
+      if (pinnedRow) togglePin(pinnedRow);
+      return;
+    }
     const tr = event.target.closest('tr[data-key]');
     if (!tr) return;
     const row = currentRows().find((r) => r.key === tr.dataset.key);
@@ -791,12 +1067,40 @@ function bindEvents() {
   });
   els.assetsBody.addEventListener('keydown', (event) => {
     if (event.key !== 'Enter' && event.key !== ' ') return;
+    if (event.target.closest('[data-act="compare"]')) return; // the button handles its own activation
     const tr = event.target.closest('tr[data-key]');
     if (!tr) return;
     event.preventDefault();
     const row = currentRows().find((r) => r.key === tr.dataset.key);
     if (row) runAgent(row);
   });
+
+  // Tray: chip click switches the copilot, × removes one asset, Clear drops all.
+  if (els.compareChips) {
+    els.compareChips.addEventListener('click', (event) => {
+      const unpin = event.target.closest('[data-unpin]');
+      if (unpin) {
+        event.stopPropagation();
+        unpinKey(unpin.dataset.unpin);
+        return;
+      }
+      const chip = event.target.closest('[data-chip]');
+      if (!chip) return;
+      const row = findRowByKey(chip.dataset.chip);
+      if (row) selectRow(row);
+    });
+  }
+  if (els.compareClear) els.compareClear.addEventListener('click', clearPins);
+
+  // Copilot header: pin the audited asset / close (reset) the current selection.
+  if (els.copilotPin) {
+    els.copilotPin.addEventListener('click', () => {
+      const row = state.selectedKey ? findRowByKey(state.selectedKey) : null;
+      if (row) togglePin(row);
+    });
+  }
+  if (els.copilotClose) els.copilotClose.addEventListener('click', closeSelection);
+
   let timer = null;
   els.orderSize.addEventListener('input', () => {
     window.clearTimeout(timer);
@@ -808,4 +1112,6 @@ paintAttribution();
 renderHead();
 placeholderRow('Loading trending Solana pools…');
 bindEvents();
+renderCompareTray();
+syncCopilotActions();
 loadPools();
