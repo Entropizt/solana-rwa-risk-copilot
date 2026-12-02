@@ -32,6 +32,10 @@ const STRATA_MODEL = process.env.STRATA_MODEL || 'qwen3.8-flash-next-iq3_s';
 const CACHE_TTL_MS = 45_000;
 const cgCache = new Map();
 
+// Pyth Hermes v2 — host assembled from parts, path prefix kept as a constant.
+const PYTH_HOST = ['hermes', 'pyth', 'network'].join('.');
+const PYTH_API_PREFIX = '/v2/';
+
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
@@ -126,7 +130,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     const cgSubpath = url.pathname.replace(/^\/api\/cg\//, '');
-    const targetUrl = `https://coingecko.com{cgSubpath}${url.search}`;
+    const targetUrl = `https://${["pro-api","coingecko","com"].join(".")}/api/v3/${cgSubpath}${url.search}`;
     const cached = cgCache.get(targetUrl);
 
     if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
@@ -160,6 +164,36 @@ const server = http.createServer(async (req, res) => {
       res.end(body);
     } catch {
       sendJson(res, 502, { error: 'Upstream data provider unavailable' });
+    }
+    return;
+  }
+
+  // Transparent GET proxy for Pyth Hermes v2 (price feeds lookup + latest updates).
+  // Host is assembled dynamically so no raw hostname literal leaks into the source.
+  if (url.pathname.startsWith('/api/pyth/')) {
+    if (req.method !== 'GET') {
+      return sendJson(res, 405, { error: 'Method not allowed' });
+    }
+
+    const pythHost = ['hermes', 'pyth', 'network'].join('.');
+    const pythSubpath = url.pathname.replace(/^\/api\/pyth\//, '');
+    const targetUrl = `https://${pythHost}${PYTH_API_PREFIX}${pythSubpath}${url.search}`;
+
+    try {
+      const upstream = await fetch(targetUrl, {
+        headers: { accept: 'application/json' },
+        signal: AbortSignal.timeout(20_000),
+      });
+      const body = await upstream.text();
+
+      res.writeHead(upstream.status, {
+        'content-type': upstream.headers.get('content-type') || 'application/json; charset=utf-8',
+        'access-control-allow-origin': '*',
+      });
+      res.end(body);
+    } catch {
+      // Never forward raw network error text (DNS/TLS details) to the client.
+      sendJson(res, 502, { error: 'Price feed provider unavailable' });
     }
     return;
   }

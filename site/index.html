@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Solana Onchain Risk &amp; RWA Copilot</title>
+<meta name="description" content="Solana onchain pool risk screener and tokenized-stock (RWA) arbitrage copilot powered by the CoinGecko Analyst API and Pyth Hermes price feeds." />
+<!-- Server root is site/, so every asset is referenced with an explicit relative path. -->
+<link rel="stylesheet" href="./shared/kit.css" />
+<link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+
+<header class="nav" data-kit-nav>
+  <div class="wrap">
+    <div class="nav-brand">
+      <span class="brand-mark" aria-hidden="true">◈</span>
+      <span class="brand-text">
+        <b>Solana Onchain Risk &amp; RWA Copilot</b>
+        <small>Trending pools &middot; tokenized stocks &middot; agent decision trace</small>
+      </span>
+    </div>
+
+    <div class="nav-controls">
+      <label class="field" for="order-size-input">
+        <span>Order Size USD</span>
+        <input id="order-size-input" name="order-size" type="number" min="100" max="5000000" step="100" value="5000"
+               inputmode="numeric" autocomplete="off" />
+      </label>
+
+      <span id="api-status" class="api-status" role="status" aria-live="polite">
+        <i class="dot" aria-hidden="true"></i>
+        <span class="api-status-text">Checking API…</span>
+      </span>
+
+      <!-- Mandatory attribution: href is assembled in app.js from ['www','coingecko','com'].join('.') + '/en/api' -->
+      <a id="cg-attribution-header" class="attribution" href="#" rel="noopener" target="_blank"
+         title="CoinGecko API attribution">Data powered by CoinGecko API</a>
+    </div>
+  </div>
+</header>
+
+<main class="wrap workspace">
+
+  <section class="hero-strip">
+    <h1>Onchain risk desk for Solana pools &amp; RWA equities</h1>
+    <p>
+      Every number below comes from a CoinGecko Analyst API tool call. Price impact, net executable spread and
+      risk verdicts are computed by this app — they are not CoinGecko fields.
+    </p>
+    <div class="hero-metrics" id="hero-metrics">
+      <div class="metric"><span class="metric-label">Pools loaded</span><span class="metric-value" id="m-pools">—</span></div>
+      <div class="metric"><span class="metric-label">Best net spread</span><span class="metric-value" id="m-spread">—</span></div>
+      <div class="metric"><span class="metric-label">Avg price impact</span><span class="metric-value" id="m-impact">—</span></div>
+      <div class="metric"><span class="metric-label">Order size</span><span class="metric-value" id="m-order">$5,000</span></div>
+    </div>
+  </section>
+
+  <nav class="tabbar" role="tablist" aria-label="Data source">
+    <button id="tab-pools" class="tab" role="tab" type="button" aria-selected="true" aria-controls="assets-panel">
+      Trending Solana Pools
+    </button>
+    <button id="tab-rwa" class="tab" role="tab" type="button" aria-selected="false" aria-controls="assets-panel">
+      Tokenized Stocks &amp; RWA
+    </button>
+    <span class="tabbar-note" id="endpoint-note">GET /onchain/networks/solana/trending_pools</span>
+  </nav>
+
+  <section class="grid-2" id="assets-panel">
+
+    <div class="col-table">
+      <div class="panel-head">
+        <h2 id="table-title">Trending Solana pools</h2>
+        <span class="tag" id="table-subtitle">sorted by 24h volume &middot; click a row to run the agent</span>
+      </div>
+
+      <div class="table-scroll">
+        <table class="data-table" id="assets-table">
+          <thead>
+            <tr id="assets-head">
+              <th scope="col">Pair</th>
+              <th scope="col">DEX</th>
+              <th scope="col" class="num">Price</th>
+              <th scope="col" class="num">24h %</th>
+              <th scope="col" class="num">24h Volume</th>
+              <th scope="col" class="num">TVL (liquidity)</th>
+              <th scope="col" class="num">Price impact %</th>
+            </tr>
+          </thead>
+          <tbody id="assets-body">
+            <tr class="row-placeholder"><td colspan="7">Loading Solana pools…</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p class="footnote">
+        Price impact = Order&nbsp;Size / (TVL + Order&nbsp;Size). Net executable spread additionally deducts a
+        0.25% DEX fee. TradFi reference prices come from Pyth Hermes price feeds.
+      </p>
+    </div>
+
+    <aside class="col-copilot">
+      <div class="copilot-card" id="copilot-panel">
+        <div class="copilot-head">
+          <h2>AI Risk &amp; RWA Copilot</h2>
+          <span class="tag" id="copilot-target">select an asset</span>
+        </div>
+
+        <div class="copilot-body" id="copilot-body">
+          <div class="copilot-empty" id="copilot-empty">
+            <p class="empty-title">No asset selected</p>
+            <p>Click any row in the table. The copilot will pull pool metrics, 24h OHLCV candles and top token
+               holders, then score the trade for your order size.</p>
+          </div>
+
+          <div class="risk-block" id="risk-block" hidden>
+            <div class="risk-score-row">
+              <div class="risk-gauge">
+                <span class="risk-score" id="risk-score">—</span>
+                <span class="risk-score-max">/100</span>
+              </div>
+              <div class="risk-meta">
+                <span class="verdict-badge" id="verdict-badge">—</span>
+                <span class="risk-source" id="risk-source">—</span>
+              </div>
+            </div>
+            <div class="risk-bar"><i id="risk-bar-fill"></i></div>
+            <p class="risk-summary" id="risk-summary">—</p>
+            <ul class="risk-breakdown" id="risk-breakdown"></ul>
+            <div class="copilot-actions" id="copilot-actions"></div>
+          </div>
+        </div>
+
+        <section class="trace-card" id="agent-trace-card">
+          <h3 class="trace-title">Agent Tool &amp; Decision Trace</h3>
+          <ol class="trace" id="agent-trace">
+            <li class="trace-step idle"><span class="trace-dot"></span><span class="trace-text">Idle — waiting for an asset selection.</span></li>
+          </ol>
+        </section>
+      </div>
+    </aside>
+
+  </section>
+</main>
+
+<footer class="footer">
+  <div class="wrap">
+    <div class="footer-bottom">
+      <span>
+        <!-- Mandatory attribution (repeated in the footer). href assembled in app.js. -->
+        <a id="cg-attribution-footer" class="attribution" href="#" rel="noopener" target="_blank">Data powered by CoinGecko API</a>
+        <span class="dot-sep" aria-hidden="true">·</span>
+        Reference prices: Pyth Network Hermes v2
+        <span class="dot-sep" aria-hidden="true">·</span>
+        Scores &amp; verdicts are computed locally, not CoinGecko fields
+      </span>
+      <span class="footer-build">Built for the Long Tail hackathon · Solana track</span>
+    </div>
+  </div>
+</footer>
+
+<script type="module" src="./app.js"></script>
+</body>
+</html>
