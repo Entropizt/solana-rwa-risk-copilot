@@ -1,25 +1,28 @@
-# AGENTS.md — Project Rules & Architecture Contract
+# AGENTS.md — Engineering & Security Guardrails
 
-## 1. Security & Privacy (STRICT)
+## 1. Execution & Token Budget (CRITICAL)
+- Keep `<think>` blocks strictly under 400 tokens. Do not write full code inside thoughts.
+- Modify or create **at most 2 files per turn** to prevent output truncation.
+- Read `KIT.md`, `dev/server.mjs`, `site/shared/cg.js`, and `../cg-kit-temp/hackathon-kits/long-tail-builder-kit/site/recipes/rwa-analytics/xray.json` in a single parallel batch before coding.
+
+## 2. Security & Privacy (STRICT)
 - **NEVER** read, print, modify, or commit `.env`.
-- **NEVER** hardcode IP addresses, API keys, hostnames from local networks, or `sk-` tokens anywhere in `dev/`, `site/`, or `README.md`.
-- Always preserve `env.example` with empty secret values.
+- **NEVER** hardcode IP addresses, API keys, local network hostnames, or `sk-` tokens anywhere in `dev/`, `site/`, or `README.md`.
+- Preserve `env.example` with empty secret values.
 
-## 2. Tech Stack & Zero-Build Policy
+## 3. Tech Stack & Zero-Build Policy
 - Runtime: Native Node.js (v18+) in `dev/server.mjs` with zero external `npm` dependencies.
 - Frontend: Pure HTML5, CSS3, and ES6 Modules in `site/` (`index.html`, `styles.css`, `app.js`), extending `site/shared/kit.css`.
-- Do NOT introduce React, Vite, Webpack, Tailwind CLI, or `package.json` build steps.
+- Do NOT introduce React, Vite, Webpack, Tailwind CLI, or `package.json`.
 
-## 3. Backend Proxy Contract (`dev/server.mjs`)
-- Keep `/api/cg/*` transparent GET proxy with 45s in-memory cache intact. Do not restrict routes via `proxy.json`.
-- Keep `/api/agent/analyze` POST endpoint intact (sends compact JSON context to local LLM with deterministic heuristic fallback).
-- When adding `/api/pyth/*` GET proxy, construct the upstream host dynamically (`['hermes', 'pyth', 'network'].join('.') + '/v2/'`) and never expose raw network errors to the client.
+## 4. Backend Proxy Contract (`dev/server.mjs`)
+- Keep `/api/cg/*` transparent GET proxy (45s RAM cache) and `/api/agent/analyze` POST route intact.
+- For `/api/pyth/*` GET proxy, construct host dynamically via `['hermes', 'pyth', 'network'].join('.') + '/v2/'` and never expose raw network error messages to clients.
 
-## 4. CoinGecko API & Attribution Rules
-- Reference `KIT.md` and `../cg-kit-temp/hackathon-kits/long-tail-builder-kit/site/recipes/rwa-analytics/xray.json` for exact CoinGecko Analyst API paths before writing fetch calls.
-- Wrap secondary calls (OHLCV, top token holders) in `Promise.allSettled` so missing data for micro-cap tokens gracefully degrades to `N/A`.
-- **Mandatory Attribution:** Every page must visibly display `"Data powered by CoinGecko API"` with a clickable link to CoinGecko API docs.
+## 5. CoinGecko API & Attribution Rules
+- Use exact CoinGecko Analyst API paths from `KIT.md` and `rwa-analytics/xray.json`.
+- Wrap secondary fetches (24h OHLCV, top token holders) in `Promise.allSettled` so missing micro-cap data safely falls back to `N/A`.
+- **Mandatory Attribution:** Header and footer must display `"Data powered by CoinGecko API"` linking to `'https://' + ['www', 'coingecko', 'com'].join('.') + '/en/api'`.
 
-## 5. Verification Before Finishing
-- Run `node --check dev/server.mjs` and `node --check site/app.js` to confirm zero syntax errors.
-- Ensure no secrets or IP strings exist in modified files before finishing.
+## 6. Verification
+- Run `node --check dev/server.mjs` and `node --check site/app.js` before finishing.
