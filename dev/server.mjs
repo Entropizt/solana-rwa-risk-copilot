@@ -75,6 +75,11 @@ function readJsonBody(req) {
 }
 
 function buildHeuristicAudit(context) {
+  const gates = [];
+  const pImp = Number(context?.priceImpactPct ?? 0);
+  const t10 = Number(context?.top10HoldersPct ?? context?.top10Pct ?? 0);
+  if (pImp > 5) gates.push(`GATE AVOID: Price impact ${pImp.toFixed(2)}% exceeds 5.0% limit`);
+  if (t10 > 75) gates.push(`GATE AVOID: Top-10 holders ${t10.toFixed(1)}% exceeds 75% limit`);
   const liquidity = Number(context?.liquidityUsd ?? context?.tvlUsd ?? context?.tvl ?? 0);
   const volume24h = Number(context?.volume24hUsd ?? context?.volume24h ?? context?.vol24h ?? 0);
   const top10Pct = Number(context?.top10HoldersPct ?? context?.top10Pct ?? 0);
