@@ -106,7 +106,7 @@ function buildHeuristicAudit(context) {
     source: 'quantitative-risk-engine',
     verdict,
     risk_score: riskScore,
-    summary: `Onchain risk assessment based on pool TVL ($${liquidity.toLocaleString()}), 24h volume ($${volume24h.toLocaleString()}), and holder concentration.`,
+    summary: `${gates.length ? gates.join(' · ') + '. ' : ''}Onchain risk assessment based on pool TVL ($${liquidity.toLocaleString()}), 24h volume ($${volume24h.toLocaleString()}), and holder concentration.`,
     metrics_breakdown: flags,
   };
 }

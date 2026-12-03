@@ -1549,3 +1549,23 @@ bindEvents();
 renderCompareTray();
 syncCopilotActions();
 loadPools();
+
+// Export session decision log as JSONL
+window.exportDecisionLogJsonl = function() {
+  const rows = [...(state.pools || []), ...(state.rwas || [])].filter(r => auditCache.has(r.key));
+  const lines = (rows.length ? rows : (state.pools || []).slice(0, 5)).map(r => JSON.stringify({
+    timestamp: new Date().toISOString(),
+    asset: r.pair || r.ticker,
+    kind: r.kind,
+    priceUsd: r.price,
+    tvlUsd: r.tvl,
+    orderSizeUsd: state.orderSize,
+    riskScore: auditCache.get(r.key)?.riskScore ?? null,
+    top10HoldersPct: auditCache.get(r.key)?.holdersPct ?? null
+  }));
+  const blob = new Blob([lines.join("\n") + "\n"], { type: "application/x-ndjson" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "solana-risk-decisions.jsonl";
+  a.click();
+};
