@@ -231,7 +231,7 @@ const server = http.createServer(async (req, res) => {
         body: JSON.stringify({
           model: STRATA_MODEL,
           temperature: 0.2,
-          max_tokens: 450,
+          max_tokens: 500,
           messages: [
             { role: 'system', content: systemPrompt },
             { role: 'user', content: JSON.stringify(payload) },
