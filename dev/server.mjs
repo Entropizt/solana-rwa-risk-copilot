@@ -218,7 +218,7 @@ const server = http.createServer(async (req, res) => {
     ].join(' ');
 
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 35_000);
+    const timeout = setTimeout(() => controller.abort(), 75000);
 
     try {
       const llmRes = await fetch(`${STRATA_BASE_URL}/chat/completions`, {
@@ -231,7 +231,7 @@ const server = http.createServer(async (req, res) => {
         body: JSON.stringify({
           model: STRATA_MODEL,
           temperature: 0.2,
-          max_tokens: 1200,
+          max_tokens: 500,
           messages: [
             { role: 'system', content: systemPrompt },
             { role: 'user', content: JSON.stringify(payload) },

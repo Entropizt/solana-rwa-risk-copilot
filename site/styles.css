@@ -342,3 +342,8 @@
   .api-status.ok .dot, .trace-step.running .dot, .trace-step.running .trace-dot { animation: none; }
   .risk-bar i { transition: none; }
 }
+
+/* Fix compare table overflow */
+#compare-tray { max-width: 100%; overflow-x: auto; }
+#compare-table { width: 100%; table-layout: fixed; font-size: 11px; }
+#compare-table th, #compare-table td { padding: 6px 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
