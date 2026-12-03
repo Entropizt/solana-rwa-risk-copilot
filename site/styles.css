@@ -347,3 +347,7 @@
 #compare-tray { max-width: 100%; overflow-x: auto; }
 #compare-table { width: 100%; table-layout: fixed; font-size: 11px; }
 #compare-table th, #compare-table td { padding: 6px 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.table-wrap, .panel-left, section { max-width: 100%; overflow-x: auto; }
+#assets-table { width: 100%; table-layout: fixed; font-size: 12px; }
+#assets-table th, #assets-table td { padding: 8px 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

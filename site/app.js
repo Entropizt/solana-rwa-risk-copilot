@@ -335,7 +335,7 @@ async function pythJson(path, signal) {
 
 // Pick the USD-quoted feed for the clean ticker (Hermes returns crypto/equity/fx variants).
 async function pythFeedId(ticker, signal) {
-  const payload = await pythJson(`/price_feeds?query=${encodeURIComponent(ticker)}`, signal);
+  const payload = await pythJson(`/price_feeds?query=Equity.US.${encodeURIComponent(ticker)}&asset_type=equity`, signal);
   const feeds = asList(payload, ['data', 'feeds']);
   if (!feeds.length) throw new Error('no feed for ' + ticker);
   const feedAttr = (feed) => (feed && feed.attributes ? feed.attributes : feed || {});
