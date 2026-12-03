@@ -339,7 +339,7 @@ async function pythFeedId(ticker, signal) {
   const feeds = asList(payload, ['data', 'feeds']);
   if (!feeds.length) throw new Error('no feed for ' + ticker);
   const feedAttr = (feed) => (feed && feed.attributes ? feed.attributes : feed || {});
-  const usdFeed = feeds.find((feed) => String(feedAttr(feed).quote_currency || '').toUpperCase() === 'USD');
+  const cleanT = String(ticker || "").toUpperCase(); const usdFeed = feeds.find((feed) => String(feedAttr(feed).base || "").toUpperCase() === cleanT && String(feedAttr(feed).quote_currency || "").toUpperCase() === "USD") || feeds.find((feed) => String(feedAttr(feed).quote_currency || "").toUpperCase() === "USD");
   const feed = usdFeed || feeds.find((feed) => String(feedAttr(feed).asset_type || '').toLowerCase() === 'equity') || feeds[0];
   const id = pick(feed, ['id', 'attributes.id']) || feedAttr(feed).id;
   if (!id) throw new Error('no equity feed');
@@ -780,7 +780,7 @@ function normalizeRwaMarket(item) {
 }
 
 // Most liquid Solana pool for a CLEAN ticker (TSLAx -> TSLA); thin pools are rejected outright.
-async function searchSolanaPool(ticker, signal) {
+async function searchSolanaPool(ticker, refMarketPrice, signal) {
   const payload = await cgRaw('/onchain/search/pools', { query: ticker, network: SOLANA_NET }, { signal });
   if (!payload) return null;
   const included = includedEntries(payload);
@@ -796,7 +796,7 @@ async function searchSolanaPool(ticker, signal) {
         baseSymbol: base.symbol,
       };
     })
-    .filter((pool) => pool.address && pool.tvlUsd > POOL_MIN_RESERVE_USD);
+    .filter((pool) => pool.address && pool.tvlUsd > POOL_MIN_RESERVE_USD && (!refMarketPrice || !pool.onchainPriceUsd || (pool.onchainPriceUsd >= refMarketPrice * 0.4 && pool.onchainPriceUsd <= refMarketPrice * 2.5)));
   if (!pools.length) return null;
   return pools.sort((a, b) => b.tvlUsd - a.tvlUsd)[0];
 }
@@ -830,7 +830,7 @@ async function prefetchRwaPools(rows) {
   for (let i = 0; i < targets.length; i += RWA_POOL_BATCH_SIZE) {
     const batch = targets.slice(i, i + RWA_POOL_BATCH_SIZE);
     const results = await Promise.allSettled(
-      batch.map((row) => searchSolanaPool(cleanTicker(row.ticker || row.baseSymbol))),
+      batch.map((row) => searchSolanaPool(cleanTicker(row.ticker || row.baseSymbol), row.price)),
     );
     results.forEach((res, index) => {
       if (res.status !== 'fulfilled' || !res.value) return;
