@@ -75,9 +75,9 @@ function readJsonBody(req) {
 }
 
 function buildHeuristicAudit(context) {
-  const liquidity = Number(context?.liquidityUsd || 0);
-  const volume24h = Number(context?.volume24hUsd || 0);
-  const top10Pct = Number(context?.top10HoldersPct || 0);
+  const liquidity = Number(context?.liquidityUsd ?? context?.tvlUsd ?? context?.tvl ?? 0);
+  const volume24h = Number(context?.volume24hUsd ?? context?.volume24h ?? context?.vol24h ?? 0);
+  const top10Pct = Number(context?.top10HoldersPct ?? context?.top10Pct ?? 0);
   const volToLiq = liquidity > 0 ? volume24h / liquidity : 0;
 
   let riskScore = 25;
@@ -218,7 +218,7 @@ const server = http.createServer(async (req, res) => {
     ].join(' ');
 
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 90_000);
+    const timeout = setTimeout(() => controller.abort(), 35_000);
 
     try {
       const llmRes = await fetch(`${STRATA_BASE_URL}/chat/completions`, {
