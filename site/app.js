@@ -1314,7 +1314,7 @@ async function runAgent(row) {
     impact: row.impact,
     change: row.change,
     volume: row.volume,
-    tvl: row.tvl,
+    tvl: row.tvl, liquidityUsd: row.tvl, volume24hUsd: row.volume, top10HoldersPct: row.holdersInfo?.topPct ?? null,
     size,
     tokenAddress: row.tokenAddress,
     poolAddress: row.poolAddress,

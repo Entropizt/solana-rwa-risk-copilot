@@ -351,3 +351,9 @@
 .table-wrap, .panel-left, section { max-width: 100%; overflow-x: auto; }
 #assets-table { width: 100%; table-layout: fixed; font-size: 12px; }
 #assets-table th, #assets-table td { padding: 8px 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Clean fit for compare table without horizontal scroll */
+#compare-tray { overflow-x: visible !important; }
+#compare-table { table-layout: auto !important; width: 100%; font-size: 11px; }
+#compare-table th, #compare-table td { padding: 6px 4px !important; white-space: nowrap; }
+#compare-table .score-badge, #compare-table td:nth-child(8) { font-size: 13px !important; font-weight: 700; }
