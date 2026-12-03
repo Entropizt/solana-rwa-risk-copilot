@@ -1206,8 +1206,10 @@ async function switchTab(tab) {
 function breakdownItems(data, ctx) {
   const items = [];
   const push = (label, value, note) => items.push({ label, value: value ?? 'N/A', note: note || '' });
-  const ohlcv = data.ohlcv || {};
-  const holders = data.holders || {};
+  // Prefer the agent payload, then fall back to the live row feeds (row.ohlcv24 / row.holdersInfo)
+  // mirrored into ctx, so the cards never show N/A when the secondary feeds succeeded.
+  const ohlcv = data.ohlcv || ctx.ohlcv || {};
+  const holders = data.holders || ctx.holders || {};
   push('Onchain mark', ctx.price === null ? 'N/A' : usd(ctx.price), 'last traded price on Solana DEX');
   push('TradFi reference (Pyth)', ctx.ref === null || ctx.ref === undefined ? 'N/A' : usd(ctx.ref), ctx.refTicker ? 'Hermes feed ' + ctx.refTicker : 'no equity feed matched');
   push('Gross spread', ctx.gross === null || ctx.gross === undefined ? 'N/A' : pct(ctx.gross, 3), 'onchain mark vs TradFi reference');
@@ -1377,6 +1379,11 @@ async function runAgent(row) {
   if (signal.aborted || token !== state.runToken) return;
   row.ohlcv24 = extra?.ohlcv ?? null;
   row.holdersInfo = extra?.holders ?? null;
+  // Breakdown cards (24H OHLCV / MAX HOURLY VOLUME / TOP HOLDERS) read these row fields,
+  // so mirror them into the render context used by renderAgentResult + cache hits.
+  ctx.ohlcv = row.ohlcv24;
+  ctx.holders = row.holdersInfo;
+  ctx.top10HoldersPct = row.holdersInfo?.topPct ?? null;
   // Feed the side-by-side matrix with the freshly measured holder concentration.
   auditCache.set(row.key, {
     holdersPct: extra?.holders?.topPct ?? null,
@@ -1415,12 +1422,16 @@ async function runAgent(row) {
     liquidity_usd: row.tvl,
     order_size_usd: size,
     price_impact_pct: row.impact === null ? null : Number(row.impact.toFixed(4)),
+    // camelCase aliases read by dev/server.mjs (heuristic engine + LLM prompt) with fallbacks.
+    liquidityUsd: row.tvl,
+    volume24hUsd: row.volume,
+    priceImpactPct: row.impact === null ? 0 : Number(row.impact.toFixed(4)),
+    top10HoldersPct: row.holdersInfo?.topPct ?? null,
     reference_price_pyth: ctx.ref ?? null,
     gross_spread_pct: ctx.gross === null || ctx.gross === undefined ? null : Number(ctx.gross.toFixed(4)),
     net_executable_spread_pct: ctx.net === null || ctx.net === undefined ? null : Number(ctx.net.toFixed(4)),
-    ohlcv_24h: extra?.ohlcv ?? { candles: 0, high: null, low: null, supply: null, change24hPct: null, maxHourVolume: null },
-    top_holders: extra?.holders ?? { count: 0, topPct: null },
-    top10HoldersPct: extra?.holders?.topPct ?? null,
+    ohlcv_24h: row.ohlcv24 ?? extra?.ohlcv ?? { candles: 0, high: null, low: null, supply: null, change24hPct: null, maxHourVolume: null },
+    top_holders: row.holdersInfo ?? extra?.holders ?? { count: 0, topPct: null },
   };
 
   const data = await toolCall('Agent verdict', 'POST /api/agent/analyze', async () => {

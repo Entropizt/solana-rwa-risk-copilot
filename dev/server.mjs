@@ -74,44 +74,63 @@ function readJsonBody(req) {
   });
 }
 
+// Clamp helper for the dynamic scoring model: keeps every component inside 0..1.
+function clamp01(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return n >= 1 ? 1 : n;
+}
+
 function buildHeuristicAudit(context) {
   const gates = [];
-  const pImp = Number(context?.priceImpactPct ?? 0);
-  const t10 = Number(context?.top10HoldersPct ?? context?.top10Pct ?? 0);
-  if (pImp > 5) gates.push(`GATE AVOID: Price impact ${pImp.toFixed(2)}% exceeds 5.0% limit`);
-  if (t10 > 75) gates.push(`GATE AVOID: Top-10 holders ${t10.toFixed(1)}% exceeds 75% limit`);
-  const liquidity = Number(context?.liquidityUsd ?? context?.tvlUsd ?? context?.tvl ?? 0);
-  const volume24h = Number(context?.volume24hUsd ?? context?.volume24h ?? context?.vol24h ?? 0);
-  const top10Pct = Number(context?.top10HoldersPct ?? context?.top10Pct ?? 0);
+  const liquidity = Number(context?.liquidityUsd ?? context?.tvl ?? context?.poolTvl ?? 0);
+  const volume24h = Number(context?.volume24hUsd ?? context?.volume ?? 0);
+  const top10Pct = Number(context?.top10HoldersPct ?? context?.holdersPct ?? 0);
+  const priceImpactPct = Number(context?.priceImpactPct ?? 0);
   const volToLiq = liquidity > 0 ? volume24h / liquidity : 0;
 
-  let riskScore = 25;
+  if (priceImpactPct > 5) gates.push(`GATE AVOID: Price impact ${priceImpactPct.toFixed(2)}% exceeds 5.0% limit`);
+  if (top10Pct > 75) gates.push(`GATE AVOID: Top-10 holders ${top10Pct.toFixed(1)}% exceeds 75% limit`);
+
   const flags = [];
 
+  // Dynamic risk score: floor 15, ceiling 95, every term driven by real input numbers.
+  // 15 (base) + 30 (thin liquidity) + 20 (price impact) + 15 (holder concentration)
+  // + 10 (illiquid volume) + 5 (wash-trading penalty) = 95 worst case.
+  let score = 15;
+  score += (1 - clamp01(liquidity / 250_000)) * 30;
+  score += clamp01(priceImpactPct / 5) * 20;
+  score += clamp01(top10Pct / 75) * 15;
+  score += (1 - clamp01(volume24h / 100_000)) * 10;
+  if (volToLiq > 15) score += 5;
+
   if (liquidity < 25000) {
-    riskScore += 35;
     flags.push(`Low pool liquidity ($${liquidity.toLocaleString()}): high slippage risk.`);
   }
   if (top10Pct > 50) {
-    riskScore += 30;
     flags.push(`High holder concentration (${top10Pct.toFixed(1)}% in top 10 wallets): dump risk.`);
   }
   if (volToLiq > 15) {
-    riskScore += 15;
     flags.push(`Abnormal Vol/Liquidity ratio (${volToLiq.toFixed(1)}x): possible wash trading.`);
+  }
+  if (priceImpactPct > 5) {
+    flags.push(`Quoted price impact ${priceImpactPct.toFixed(2)}% erodes any realistic edge.`);
+  }
+  if (volume24h < 10000) {
+    flags.push(`24h turnover only $${volume24h.toLocaleString()}: exit liquidity is unreliable.`);
   }
   if (flags.length === 0) {
     flags.push('Healthy liquidity depth and balanced holder distribution.');
   }
 
-  riskScore = Math.min(99, riskScore);
-  const verdict = riskScore >= 65 ? 'HIGH_RISK' : riskScore >= 40 ? 'MODERATE_RISK' : 'LOW_RISK';
+  score = Math.max(15, Math.min(95, Math.round(score)));
+  const verdict = score >= 65 ? 'HIGH_RISK' : score >= 40 ? 'MODERATE_RISK' : 'LOW_RISK';
 
   return {
     source: 'quantitative-risk-engine',
     verdict,
-    risk_score: riskScore,
-    summary: `${gates.length ? gates.join(' · ') + '. ' : ''}Onchain risk assessment based on pool TVL ($${liquidity.toLocaleString()}), 24h volume ($${volume24h.toLocaleString()}), and holder concentration.`,
+    risk_score: score,
+    summary: `${gates.length ? gates.join(' · ') + '. ' : ''}Onchain risk assessment based on pool TVL ($${liquidity.toLocaleString()}), 24h volume ($${volume24h.toLocaleString()}), ${priceImpactPct.toFixed(2)}% price impact and ${top10Pct.toFixed(1)}% top-10 holder concentration.`,
     metrics_breakdown: flags,
   };
 }
@@ -215,6 +234,19 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, buildHeuristicAudit(payload));
     }
 
+    // Same fallback chain as the heuristic engine so the LLM sees identical numbers.
+    const liquidity = Number(payload?.liquidityUsd ?? payload?.tvl ?? payload?.poolTvl ?? 0);
+    const volume24h = Number(payload?.volume24hUsd ?? payload?.volume ?? 0);
+    const top10Pct = Number(payload?.top10HoldersPct ?? payload?.holdersPct ?? 0);
+    const priceImpactPct = Number(payload?.priceImpactPct ?? 0);
+    const llmContext = {
+      ...payload,
+      liquidityUsd: liquidity,
+      volume24hUsd: volume24h,
+      top10HoldersPct: top10Pct,
+      priceImpactPct,
+    };
+
     const systemPrompt = [
       'You are an institutional Solana Onchain Risk & RWA Copilot.',
       'Analyze the provided CoinGecko Analyst API JSON metrics (pool liquidity, 24h volume, OHLCV momentum, top token holders, RWA issuer data).',
@@ -239,7 +271,7 @@ const server = http.createServer(async (req, res) => {
           max_tokens: 500,
           messages: [
             { role: 'system', content: systemPrompt },
-            { role: 'user', content: JSON.stringify(payload) },
+            { role: 'user', content: JSON.stringify(llmContext) },
           ],
         }),
       });
@@ -252,11 +284,24 @@ const server = http.createServer(async (req, res) => {
 
       const data = await llmRes.json();
       let rawText = data?.choices?.[0]?.message?.content || '';
-      rawText = rawText.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
-      rawText = rawText.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+      // Local reasoning models wrap the answer in  blocks and ```json fences.
+      rawText = rawText.replace(/<think>[\s\S]*?<\/think>/gi, '');
+      rawText = rawText.replace(/^\s*```(?:json|javascript)?\s*/i, '');
+      rawText = rawText.replace(/```\s*$/i, '');
+      rawText = rawText.trim();
+
+      // Last resort: slice down to the outermost JSON object if noise survives.
+      const firstBrace = rawText.indexOf('{');
+      const lastBrace = rawText.lastIndexOf('}');
+      if (firstBrace !== -1 && lastBrace > firstBrace) rawText = rawText.slice(firstBrace, lastBrace + 1);
 
       const parsed = JSON.parse(rawText);
-      return sendJson(res, 200, { source: 'qwen3.8-flash-next', ...parsed });
+      const verdict = String(parsed?.verdict || '').toUpperCase();
+      return sendJson(res, 200, {
+        source: 'qwen3.8-flash-next',
+        ...parsed,
+        ...(verdict ? { verdict } : {}),
+      });
     } catch {
       clearTimeout(timeout);
       return sendJson(res, 200, buildHeuristicAudit(payload));
