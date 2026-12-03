@@ -1041,6 +1041,7 @@ const COMPARE_COLUMNS = [
 // Live audit outputs (holders concentration + risk score) are cached per asset so the matrix
 // refreshes without re-running the whole agent run.
 const auditCache = new Map();
+const fullAuditResponses = new Map();
 
 function compareRowCells(row) {
   const audit = auditCache.get(row.key) || {};
@@ -1382,6 +1383,7 @@ async function runAgent(row) {
     holdersPct: extra?.holders?.topPct ?? null,
     riskScore: auditCache.get(row.key)?.riskScore ?? null,
   });
+  if (verdict?.value) fullAuditResponses.set(cacheLookupKey, verdict.value);
   renderCompareTable();
   if (state.tab === 'rwa') renderTable();
 
@@ -1452,6 +1454,7 @@ async function runAgent(row) {
     holdersPct: extra?.holders?.topPct ?? null,
     riskScore: toNum(data?.risk_score ?? data?.score ?? null),
   });
+  if (verdict?.value) fullAuditResponses.set(cacheLookupKey, verdict.value);
   renderAgentResult(data, ctx);
   renderCompareTable();
   if (state.tab === 'rwa') renderTable();
