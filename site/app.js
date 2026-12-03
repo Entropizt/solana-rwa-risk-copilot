@@ -409,7 +409,7 @@ function baseTokenAddressOf(item) {
     'relationships.base_token.data.id', 'base_token.id', 'attributes.base_token_address', 'address',
   ]));
 }
-function normalizePool(item, index) {
+function normalizePool(item, index, includedMap = new Map()) {
   const baseSymbol = String(pick(item, ['attributes.base_token_symbol', 'base_token_symbol', 'base_token.symbol']) || '—').toUpperCase();
   const quoteSymbol = String(pick(item, ['attributes.quote_token_symbol', 'quote_token_symbol', 'quote_token.symbol']) || 'SOL').toUpperCase();
   const pair = pick(item, ['attributes.name', 'name']) || `${baseSymbol}/${quoteSymbol}`;
@@ -417,16 +417,11 @@ function normalizePool(item, index) {
     'attributes.reserve_in_usd', 'reserve_in_usd', 'attributes.liquidity_usd', 'liquidity_usd',
     'attributes.tvl_usd', 'tvl_usd', 'attributes.reserve_usd', 'total_reserve_in_usd',
   ]));
-  const volume = toNum(pick(item, [
-    'attributes.volume_usd', 'volume_usd', 'attributes.volume.USD_24h', 'volume.USD_24h',
-    'attributes.volume_24h', 'volume_24h', 'attributes.volume',
-  ]));
-  const change = toNum(pick(item, [
-    'attributes.price_change_percentage_24h', 'price_change_percentage_24h',
-    'attributes.price_change_percentage_24h_in_currency', 'price_change_24h',
-  ]));
+  const volume = toNum(pick(item, ['attributes.volume_usd.h24', 'volume_usd.h24', 'attributes.volume_usd', 'attributes.volume_24h']));
+  const change = toNum(pick(item, ['attributes.price_change_percentage.h24', 'price_change_percentage.h24', 'attributes.price_change_percentage_24h']));
   const price = toNum(pick(item, ['attributes.base_token_price_usd', 'base_token_price_usd', 'price_usd']));
-  const dex = pick(item, ['relationships.dex.data.name', 'dex.name', 'attributes.dex', 'dex_id', 'attributes.dex_id']) || '—';
+  const dexId = pick(item, ['relationships.dex.data.id', 'attributes.dex_id']);
+  const dex = (dexId && includedMap.get(dexId)) || pick(item, ['relationships.dex.data.name', 'dex.name', 'attributes.dex']) || (dexId ? String(dexId).toUpperCase() : '—');
   const poolAddress = poolAddressOf(item);
   return {
     key: 'pool:' + (poolAddress || index),
@@ -684,13 +679,18 @@ async function loadPools() {
   placeholderRow('Loading trending Solana pools…');
   traceReset('Load trending Solana pools');
   els.endpointNote.textContent = 'GET ' + POOLS_ENDPOINT;
+  let poolIncludedMap = new Map();
   const items = await toolCall('Trending pools', POOLS_ENDPOINT, async () => {
     const payload = await cgGet(`/onchain/networks/${SOLANA_NET}/trending_pools`, { include: 'base_token,dex' });
     const list = asList(payload);
+    const inc = payload?.included || payload?.raw?.included || [];
+    for (const entry of inc) {
+      if (entry?.id && entry?.attributes?.name) poolIncludedMap.set(entry.id, entry.attributes.name);
+    }
     return { value: list, note: `${list.length} pools` };
   });
   state.pools = (items || [])
-    .map(normalizePool)
+    .map((item, idx) => normalizePool(item, idx, poolIncludedMap))
     .sort((a, b) => (b.volume ?? -1) - (a.volume ?? -1))
     .slice(0, 25);
   state.loading = false;
