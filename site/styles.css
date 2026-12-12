@@ -357,3 +357,22 @@
 #compare-table { table-layout: auto !important; width: 100%; font-size: 11px; }
 #compare-table th, #compare-table td { padding: 6px 4px !important; white-space: nowrap; }
 #compare-table .score-badge, #compare-table td:nth-child(8) { font-size: 13px !important; font-weight: 700; }
+
+/* === FIX: COMPARE TABLE OVERFLOW & GRID ISOLATION === */
+.main-grid, .workspace-grid, main > div {
+  min-width: 0;
+}
+.compare-tray, .pinned-compare, [class*="compare"] {
+  max-width: 100%;
+  overflow-x: auto;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+aside, .copilot-panel, [class*="copilot"] {
+  position: relative;
+  z-index: 2;
+  background: var(--bg-panel, #0f1419);
+  min-width: 0;
+}
